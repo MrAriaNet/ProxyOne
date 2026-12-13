@@ -81,6 +81,33 @@ public static class CcProxyAccInfoReader
         return accounts;
     }
 
+    /// <summary>
+    /// CCProxy stores each password character as three digits: character = 999 - code.
+    /// Plain text is left unchanged when the value is not a 3-digit digit string.
+    /// </summary>
+    public static string DecodePassword(string? encoded)
+    {
+        if (string.IsNullOrEmpty(encoded))
+        {
+            return string.Empty;
+        }
+
+        var value = encoded.Trim();
+        if (value.Length < 3 || value.Length % 3 != 0 || !value.All(char.IsAsciiDigit))
+        {
+            return encoded;
+        }
+
+        var chars = new char[value.Length / 3];
+        for (var i = 0; i < chars.Length; i++)
+        {
+            var code = int.Parse(value.AsSpan(i * 3, 3), NumberStyles.None, CultureInfo.InvariantCulture);
+            chars[i] = (char)(999 - code);
+        }
+
+        return new string(chars);
+    }
+
     public static IEnumerable<string> DistinctGroupNames(IEnumerable<Account> accounts)
     {
         return accounts
@@ -106,7 +133,7 @@ public static class CcProxyAccInfoReader
         {
             Enabled = !IsOff(section, "Enable"),
             UserName = userName,
-            PasswordProtected = PasswordProtector.Protect(Get(section, "Password")),
+            PasswordProtected = PasswordProtector.Protect(DecodePassword(Get(section, "Password"))),
             AuthType = MapAuth(enableUser, enableIp, enableMac, isRange),
             IpAddress = isRange ? string.Empty : ipLow,
             IpRangeStart = isRange ? ipLow : string.Empty,

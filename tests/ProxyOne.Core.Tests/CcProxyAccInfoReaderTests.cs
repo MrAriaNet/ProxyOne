@@ -123,7 +123,7 @@ public class CcProxyAccInfoReaderTests
         var passwordUser = accounts.Single(a => a.UserName == "afkar1");
         Assert.True(passwordUser.Enabled);
         Assert.Equal(AuthType.UserPassword, passwordUser.AuthType);
-        Assert.Equal("950949948951", PasswordProtector.Unprotect(passwordUser.PasswordProtected));
+        Assert.Equal("1230", PasswordProtector.Unprotect(passwordUser.PasswordProtected));
         Assert.Equal(string.Empty, passwordUser.IpAddress);
         Assert.Equal(131072, passwordUser.BandwidthBytesPerSecond);
         Assert.Equal(-1, passwordUser.MaxConnections);
@@ -192,7 +192,19 @@ public class CcProxyAccInfoReaderTests
             Assert.Equal(ProxyServices.All, a.AllowedServices);
         });
         var first = accounts.Single(a => a.UserName == "afkar1");
-        Assert.Equal("950949948951", PasswordProtector.Unprotect(first.PasswordProtected));
+        Assert.Equal("1230", PasswordProtector.Unprotect(first.PasswordProtected));
         Assert.Equal(131072, first.BandwidthBytesPerSecond);
+    }
+
+    [Theory]
+    [InlineData("898884883", "est")]
+    [InlineData("901902901901891898", "babble")]
+    [InlineData("902889882884", "anus")]
+    [InlineData("950949948951", "1230")]
+    [InlineData("secret", "secret")]
+    [InlineData("", "")]
+    public void DecodePassword_UsesCcProxy999MinusCode(string encoded, string expected)
+    {
+        Assert.Equal(expected, CcProxyAccInfoReader.DecodePassword(encoded));
     }
 }
