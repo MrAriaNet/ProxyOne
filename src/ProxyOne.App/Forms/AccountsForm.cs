@@ -487,15 +487,75 @@ public sealed class AccountsForm : Form
 
     private void ImportAccounts(object? sender, EventArgs e)
     {
-        using var dlg = new OpenFileDialog { Filter = "JSON (*.json)|*.json" };
+        using var dlg = new OpenFileDialog
+        {
+            Filter = "Account backup (*.json;*.ini)|*.json;*.ini|JSON (*.json)|*.json|CCProxy AccInfo (*.ini)|*.ini"
+        };
         if (dlg.ShowDialog(this) != DialogResult.OK)
         {
             return;
         }
 
-        var accounts = JsonSerializer.Deserialize<List<Account>>(File.ReadAllText(dlg.FileName)) ?? new();
+        List<Account> accounts;
+        string source;
+        try
+        {
+            var bytes = File.ReadAllBytes(dlg.FileName);
+            var text = CcProxyAccInfoReader.DecodeBytes(bytes);
+            if (CcProxyAccInfoReader.LooksLikeAccInfo(text))
+            {
+                accounts = CcProxyAccInfoReader.Parse(text);
+                source = "CCProxy AccInfo";
+            }
+            else
+            {
+                accounts = JsonSerializer.Deserialize<List<Account>>(text) ?? new();
+                source = "JSON";
+            }
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Could not import that file.\n{ex.Message}", "ProxyOne",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+
+        if (accounts.Count == 0)
+        {
+            MessageBox.Show(this, "No accounts were found in that file.", "ProxyOne",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        if (MessageBox.Show(this,
+                $"Replace the current account list with {accounts.Count} account(s) from {source}?",
+                "ProxyOne", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+        {
+            return;
+        }
+
+        EnsureImportedGroups(accounts);
         _host.Store.ReplaceAccounts(accounts);
         LoadAccounts();
+        MessageBox.Show(this, $"Imported {accounts.Count} account(s).", "ProxyOne",
+            MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    private void EnsureImportedGroups(IEnumerable<Account> accounts)
+    {
+        var existing = _host.Store.GetUserGroups()
+            .Select(g => g.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in CcProxyAccInfoReader.DistinctGroupNames(accounts))
+        {
+            if (existing.Contains(name))
+            {
+                continue;
+            }
+
+            _host.Store.SaveUserGroup(new UserGroup { Name = name });
+            existing.Add(name);
+        }
     }
 
     private void LanScan(object? sender, EventArgs e)
