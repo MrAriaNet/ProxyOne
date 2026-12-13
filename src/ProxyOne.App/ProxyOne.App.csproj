@@ -1,0 +1,25 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\ProxyOne.Core\ProxyOne.Core.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>ProxyOne</AssemblyName>
+    <RootNamespace>ProxyOne.App</RootNamespace>
+    <ApplicationIcon />
+    <Product>ProxyOne</Product>
+    <Description>Windows proxy server</Description>
+    <Authors>MrAriaNet</Authors>
+    <Company>MrAriaNet</Company>
+    <Copyright>Copyright © 2026 MrAriaNet</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/MrAriaNet/ProxyOne</RepositoryUrl>
+  </PropertyGroup>
+
+</Project>

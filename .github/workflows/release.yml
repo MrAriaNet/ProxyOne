@@ -1,0 +1,116 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (SemVer, without the leading v), e.g. 1.0.0"
+        required: true
+        type: string
+      prerelease:
+        description: "Mark as pre-release"
+        required: false
+        default: false
+        type: boolean
+      draft:
+        description: "Create as draft (publish it manually later)"
+        required: false
+        default: false
+        type: boolean
+      run_tests:
+        description: "Run unit tests before publishing"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+  RUNTIME: win-x64
+
+jobs:
+  release:
+    name: Build & publish v${{ inputs.version }}
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Validate version
+        run: |
+          $version = '${{ inputs.version }}'.Trim()
+          if ($version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z\.-]+)?$') {
+            throw "Version '$version' is not valid SemVer (expected e.g. 1.2.3 or 1.2.3-beta.1)."
+          }
+          "VERSION=$version" >> $env:GITHUB_ENV
+          "TAG=v$version"    >> $env:GITHUB_ENV
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Ensure tag does not exist
+        run: |
+          git fetch --tags --quiet
+          if (git tag --list $env:TAG) {
+            throw "Tag $env:TAG already exists. Choose a new version."
+          }
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Build, test & package
+        run: |
+          $buildArgs = @{ Version = $env:VERSION; Runtime = $env:RUNTIME; OutputDir = 'dist' }
+          if ('${{ inputs.run_tests }}' -ne 'true') { $buildArgs.SkipTests = $true }
+          ./build.ps1 @buildArgs
+
+      - name: Upload test results
+        if: ${{ always() && inputs.run_tests }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: TestResults
+          if-no-files-found: ignore
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ProxyOne-${{ env.TAG }}
+          path: dist/*
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: ProxyOne ${{ env.TAG }}
+          target_commitish: ${{ github.sha }}
+          draft: ${{ inputs.draft }}
+          prerelease: ${{ inputs.prerelease }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
+          body: |
+            ## Downloads
+
+            | File | Description |
+            |------|-------------|
+            | `ProxyOne-${{ env.TAG }}-win-x64-portable.zip` | Self-contained single `ProxyOne.exe`. No .NET install required. **Recommended.** |
+            | `ProxyOne-${{ env.TAG }}-win-x64-framework-dependent.zip` | Smaller download. Requires the [.NET 8 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/8.0). |
+            | `SHA256SUMS.txt` | SHA-256 checksums for verifying the downloads. |
+
+            Extract the zip and run `ProxyOne.exe` (run as Administrator if you bind to privileged ports such as 25, 88, or 110).
