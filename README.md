@@ -25,7 +25,7 @@
 
 ProxyOne turns a single Windows machine into a gateway for your whole network. It is designed in the spirit of
 classic tools like CCProxy: install it on the machine that has Internet access, point the other computers at it,
-and control **who** can go online, **when**, **how fast**, and **where**.
+and control **who** can go online, **when**, **how fast**, **how much**, and **where**.
 
 Everything is managed from a native desktop UI (Windows Forms), with an optional browser-based admin panel for
 remote management.
@@ -53,20 +53,28 @@ remote management.
 - **Max concurrent clients** per account (default `1`) — prevents a username from being shared by multiple people at
   the same time, with a configurable idle grace period before a slot is released.
 - **Max TCP connections** per account.
-- **Auto-disable date** for temporary or trial accounts.
-- Per-account upload/download byte counters.
+- **Auto-disable date** for temporary or trial accounts. Disabling an account also drops its open sessions.
+- **Upload and download allowances** (megabytes), separate from the speed cap. Usage is counted per account and shown as *used / allowance*.
+- **Bulk edit** of max clients, max connections, bandwidth, and upload/download allowances for the selected accounts, one user group, or every account. Only the limits you check are changed.
+- **Import** a ProxyOne JSON backup or a CCProxy `AccInfo.ini`. Import replaces the current account list and creates any missing groups by name. CCProxy passwords are decoded and stored with DPAPI.
+- **Export** the account list to JSON, and **LAN scan** to list IP/MAC pairs from the local ARP table.
 
 ### Traffic control & filtering
 
-- **Bandwidth limits** per account, applied to download, upload, or both.
-- **Web filters** with *forbidden sites* or *permitted sites only* lists.
-- **User groups** with group-level site policies (*allow all except blocked* / *block all except allowed*).
+- **Bandwidth limits** per account, in KB/s, applied to download, upload, or both. `-1` means unlimited.
+- **Traffic allowances** per account and per user group:
+  - An account value of `-1` inherits that group's allowance, or is unlimited when the group has none.
+  - A set account allowance overrides the group.
+  - `0` blocks that direction.
+  - A full allowance rejects new connections and closes connections that are already open.
+- **Web filters** with *forbidden sites* or *permitted sites only* lists, plus optional URL-extension and content rules for plain HTTP.
+- **User groups** with group-level site policies (*allow all except blocked* / *block all except allowed*). A name such as `instagram.com` also covers `www` and every other subdomain. Wildcards (`*.example.com`) work too. When a host matches both lists, the more specific entry wins; a tie goes to the blocked list. Rules apply to new connections.
 - **Time schedules** to restrict access to specific days and hours.
 
 ### Monitoring & reporting
 
 - **Live monitor** of online users and active connections, with one-click disconnect.
-- **Site report**: visited sites and traffic per user.
+- **Site report**: sites, connections, blocked attempts, and upload/download per user. Filter by user, period (today, yesterday, last 7 days, last 30 days, this month, all time), and site name. Export the view to CSV, open that user's log folder, or clear the stored site history (log files on disk are kept).
 - **Access log** plus per-user daily log files.
 - System **tray icon** for running in the background.
 
@@ -74,9 +82,9 @@ remote management.
 
 - **Parent (upstream) proxy** chaining over HTTP or SOCKS5, with optional credentials.
 - **HTTP disk cache** with configurable size and TTL.
-- **Remote web admin** for managing accounts and online users from a browser.
+- **Remote web admin** for managing accounts, traffic allowances, and online users from a browser, including the same bulk-limit actions. A signed-in user (not the admin) can change their own password.
 - **Security options**: password-protect the Accounts window, require a password on startup, start with Windows.
-- Passwords are stored encrypted with Windows DPAPI.
+- Passwords are stored encrypted with Windows DPAPI (`LocalMachine`). A JSON account export only decrypts on the same machine.
 
 ## Download
 
@@ -100,7 +108,7 @@ Get-FileHash .\ProxyOne-v1.0.0-win-x64-portable.zip -Algorithm SHA256
 2. **Run `ProxyOne.exe`.** Run it as Administrator if you use privileged ports (`25`, `88`, `110`) or the remote web
    admin.
 3. **Allow it through Windows Firewall** when prompted (or open the ports manually — see below).
-4. Open **Options** to review the enabled services and ports, then open **Accounts** to add users.
+4. Open **Options** to review the enabled services and ports, then open **Accounts** to add users. Set **Upload MB** and **Download MB** there, or leave `-1` and put the allowance on the user group instead.
 5. Click **Start Proxy**.
 6. On each client computer, set the proxy to `<server-ip>:808` (HTTP) or `<server-ip>:1080` (SOCKS5).
 
@@ -128,7 +136,7 @@ All data lives in `%ProgramData%\ProxyOne\` (usually `C:\ProgramData\ProxyOne\`)
 
 | Path | Contents |
 |---|---|
-| `proxyone.db` | SQLite database: accounts, groups, web filters, schedules, site traffic |
+| `proxyone.db` | SQLite database: accounts, groups, allowances, web filters, schedules, site traffic |
 | `settings.json` | Application settings (ports, cache, parent proxy, security options) |
 | `access.log` | Global access log |
 | `logs\<user>\yyyy-MM-dd.log` | Per-user daily logs |
@@ -139,7 +147,9 @@ Back up this folder to migrate ProxyOne to another machine.
 ### Remote web admin
 
 1. Open **Options**, enable **remote web admin**, set the admin port (default `88`) and an admin password.
-2. Browse to `http://<server-ip>:88/`.
+2. Browse to `http://<server-ip>:88/` and sign in with user name `admin` and that password.
+3. The account table shows upload and download as *used / allowance*. Check rows and use **Bulk limits** to apply speed or traffic caps to the checked accounts, one group, or everyone.
+4. A normal account can sign in with its own user name and password to change that password. It cannot edit other accounts.
 
 To listen on all interfaces, Windows requires either running ProxyOne as Administrator or reserving the URL once:
 
@@ -153,6 +163,29 @@ Without this permission, the admin panel automatically falls back to `http://127
 
 If your network already sits behind another proxy, set **Parent proxy** in **Options** to `HTTP` or `SOCKS5` with the
 upstream host, port, and optional credentials. All outbound traffic will be chained through it.
+
+### Traffic allowances
+
+Allowances are megabytes of total traffic, not a speed limit. Bandwidth (KB/s) still caps how fast a connection runs.
+
+| Value | On an account | On a user group |
+|---|---|---|
+| `-1` | Inherit the group. Unlimited if the group is also `-1` or the account has no group. | Unlimited for members who inherit. |
+| `0` | Block uploads or downloads. | Block that direction for members who inherit. |
+| `100` | That account may transfer 100 MB, ignoring the group. | Each inheriting member may transfer 100 MB. |
+
+Counters survive a restart. Raise the allowance, or set it back to `-1`, to let the user online again. Usage is not reset when you only change the cap.
+
+### Importing accounts
+
+**Accounts → Import** accepts:
+
+| File | What happens |
+|---|---|
+| `proxyone-accounts.json` | A previous **Export** from this machine. Passwords stay DPAPI-protected and will not decrypt on a different PC. |
+| CCProxy `AccInfo.ini` | Users, auth type, IP/MAC, bandwidth, services, expiry, and group name. Missing groups are created empty. |
+
+Import **replaces** the current account list after you confirm. Web filters, schedules, and site history are left in place.
 
 ## Building from source
 
@@ -212,8 +245,8 @@ ProxyOne/
 │     ├─ Admin/                    Browser-based remote admin
 │     ├─ Models/                   Accounts, settings, rules
 │     ├─ Networking/               TCP relay, bandwidth limiter, parent proxy, ARP/MAC lookup
-│     ├─ Proxy/                    HTTP, SOCKS, FTP, mail, port-map handlers and access policy
-│     └─ Storage/                  SQLite data store, settings, DPAPI password protection
+│     ├─ Proxy/                    HTTP, SOCKS, FTP, mail, port-map handlers, quotas, access policy
+│     └─ Storage/                  SQLite data store, settings, DPAPI, CCProxy AccInfo import
 ├─ tests/
 │  └─ ProxyOne.Core.Tests/         xUnit tests, including local end-to-end smoke tests
 └─ ProxyOne.sln
@@ -256,6 +289,8 @@ Releases are published **manually** through GitHub Actions:
 | Clients cannot connect | Check Windows Firewall rules and that the service's bind address is `0.0.0.0`. |
 | Remote web admin only works locally | Run as Administrator or add the URL ACL shown in [Remote web admin](#remote-web-admin). |
 | A user gets "busy" errors | The account reached its **max concurrent clients**. Disconnect the old session in **Monitor** or wait for the idle grace period. |
+| A user is cut off after heavy use | The upload or download allowance is full. The access log shows `quota-blocked` or `quota-closed`. Raise **Upload MB** / **Download MB** on the account or its group. |
+| Imported JSON accounts have empty passwords | The export was made on another machine. DPAPI passwords only decrypt on the PC that exported them. Re-enter the passwords, or import on the original machine. |
 | Ports 25/110/88 fail to bind | Run ProxyOne as Administrator or choose ports above 1024. |
 
 ## Contributing

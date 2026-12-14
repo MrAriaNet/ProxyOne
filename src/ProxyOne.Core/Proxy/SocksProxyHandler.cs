@@ -172,13 +172,20 @@ public sealed class SocksProxyHandler
                 stream,
                 remote.GetStream(),
                 context.BandwidthLimiter,
-                n => live.BytesUp += n,
-                n => live.BytesDown += n,
+                n => context.AddUpload(live, n),
+                n => context.AddDownload(live, n),
                 linked.Token).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            _log.Write($"socks-error ip={remoteIp} err={ex.Message}");
+            if (live?.Cancellation.IsCancellationRequested == true)
+            {
+                _log.Write($"quota-closed user={context?.UserName} ip={remoteIp}");
+            }
+            else
+            {
+                _log.Write($"socks-error ip={remoteIp} err={ex.Message}");
+            }
         }
         finally
         {
@@ -279,7 +286,7 @@ public sealed class SocksProxyHandler
             await WriteSocks4ReplyAsync(stream, 0x5A, cancellationToken).ConfigureAwait(false);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, live.Cancellation.Token);
             await TcpRelay.PumpAsync(stream, remote.GetStream(), context.BandwidthLimiter,
-                n => live.BytesUp += n, n => live.BytesDown += n, linked.Token).ConfigureAwait(false);
+                n => context.AddUpload(live, n), n => context.AddDownload(live, n), linked.Token).ConfigureAwait(false);
         }
         finally
         {

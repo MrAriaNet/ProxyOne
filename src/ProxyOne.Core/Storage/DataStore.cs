@@ -52,7 +52,9 @@ public sealed class DataStore
                     TimeScheduleName TEXT NOT NULL,
                     AutoDisableAt TEXT NULL,
                     BytesUploaded INTEGER NOT NULL,
-                    BytesDownloaded INTEGER NOT NULL
+                    BytesDownloaded INTEGER NOT NULL,
+                    MaxUploadBytes INTEGER NOT NULL DEFAULT -1,
+                    MaxDownloadBytes INTEGER NOT NULL DEFAULT -1
                 );
                 CREATE TABLE IF NOT EXISTS WebFilters (
                     Id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -73,7 +75,9 @@ public sealed class DataStore
                     Description TEXT NOT NULL,
                     Policy INTEGER NOT NULL,
                     AllowedSites TEXT NOT NULL,
-                    BlockedSites TEXT NOT NULL
+                    BlockedSites TEXT NOT NULL,
+                    MaxUploadBytes INTEGER NOT NULL DEFAULT -1,
+                    MaxDownloadBytes INTEGER NOT NULL DEFAULT -1
                 );
                 CREATE TABLE IF NOT EXISTS SiteTraffic (
                     UserName TEXT NOT NULL COLLATE NOCASE,
@@ -89,7 +93,26 @@ public sealed class DataStore
                 CREATE INDEX IF NOT EXISTS IX_SiteTraffic_Day ON SiteTraffic (Day);
                 """;
             command.ExecuteNonQuery();
+            EnsureColumn(connection, "Accounts", "MaxUploadBytes", "INTEGER NOT NULL DEFAULT -1");
+            EnsureColumn(connection, "Accounts", "MaxDownloadBytes", "INTEGER NOT NULL DEFAULT -1");
+            EnsureColumn(connection, "UserGroups", "MaxUploadBytes", "INTEGER NOT NULL DEFAULT -1");
+            EnsureColumn(connection, "UserGroups", "MaxDownloadBytes", "INTEGER NOT NULL DEFAULT -1");
         }
+    }
+
+    private static void EnsureColumn(SqliteConnection connection, string table, string column, string definition)
+    {
+        using var info = connection.CreateCommand();
+        info.CommandText = $"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = $name;";
+        info.Parameters.AddWithValue("$name", column);
+        if (Convert.ToInt32(info.ExecuteScalar()) > 0)
+        {
+            return;
+        }
+
+        using var alter = connection.CreateCommand();
+        alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} {definition};";
+        alter.ExecuteNonQuery();
     }
 
     public List<Account> GetAccounts()
@@ -149,11 +172,13 @@ public sealed class DataStore
                     INSERT INTO Accounts (
                         Enabled, UserName, PasswordProtected, AuthType, IpAddress, IpRangeStart, IpRangeEnd,
                         MacAddress, IsGroup, GroupName, MaxConnections, MaxConcurrentClients, BandwidthBytesPerSecond,
-                        AllowedServices, WebFilterName, TimeScheduleName, AutoDisableAt, BytesUploaded, BytesDownloaded)
+                        AllowedServices, WebFilterName, TimeScheduleName, AutoDisableAt, BytesUploaded, BytesDownloaded,
+                        MaxUploadBytes, MaxDownloadBytes)
                     VALUES (
                         $Enabled, $UserName, $PasswordProtected, $AuthType, $IpAddress, $IpRangeStart, $IpRangeEnd,
                         $MacAddress, $IsGroup, $GroupName, $MaxConnections, $MaxConcurrentClients, $BandwidthBytesPerSecond,
-                        $AllowedServices, $WebFilterName, $TimeScheduleName, $AutoDisableAt, $BytesUploaded, $BytesDownloaded);
+                        $AllowedServices, $WebFilterName, $TimeScheduleName, $AutoDisableAt, $BytesUploaded, $BytesDownloaded,
+                        $MaxUploadBytes, $MaxDownloadBytes);
                     SELECT last_insert_rowid();
                     """;
                 BindAccount(command, account);
@@ -169,7 +194,7 @@ public sealed class DataStore
                         IsGroup=$IsGroup, GroupName=$GroupName, MaxConnections=$MaxConnections,
                         MaxConcurrentClients=$MaxConcurrentClients, BandwidthBytesPerSecond=$BandwidthBytesPerSecond,
                         AllowedServices=$AllowedServices, WebFilterName=$WebFilterName, TimeScheduleName=$TimeScheduleName,
-                        AutoDisableAt=$AutoDisableAt, BytesUploaded=$BytesUploaded, BytesDownloaded=$BytesDownloaded
+                        AutoDisableAt=$AutoDisableAt, MaxUploadBytes=$MaxUploadBytes, MaxDownloadBytes=$MaxDownloadBytes
                     WHERE Id=$Id;
                     """;
                 BindAccount(command, account);
@@ -370,7 +395,7 @@ public sealed class DataStore
             using var connection = Open();
             using var command = connection.CreateCommand();
             command.CommandText =
-                "SELECT Id, Name, Description, Policy, AllowedSites, BlockedSites FROM UserGroups ORDER BY Name COLLATE NOCASE;";
+                "SELECT Id, Name, Description, Policy, AllowedSites, BlockedSites, MaxUploadBytes, MaxDownloadBytes FROM UserGroups ORDER BY Name COLLATE NOCASE;";
             using var reader = command.ExecuteReader();
             var list = new List<UserGroup>();
             while (reader.Read())
@@ -382,7 +407,9 @@ public sealed class DataStore
                     Description = reader.GetString(2),
                     Policy = (GroupSitePolicy)reader.GetInt32(3),
                     AllowedSites = reader.GetString(4),
-                    BlockedSites = reader.GetString(5)
+                    BlockedSites = reader.GetString(5),
+                    MaxUploadBytes = reader.GetInt64(6),
+                    MaxDownloadBytes = reader.GetInt64(7)
                 });
             }
 
@@ -410,13 +437,14 @@ public sealed class DataStore
             {
                 command.CommandText = group.Id == 0
                     ? """
-                      INSERT INTO UserGroups (Name, Description, Policy, AllowedSites, BlockedSites)
-                      VALUES ($Name, $Description, $Policy, $AllowedSites, $BlockedSites);
+                      INSERT INTO UserGroups (Name, Description, Policy, AllowedSites, BlockedSites, MaxUploadBytes, MaxDownloadBytes)
+                      VALUES ($Name, $Description, $Policy, $AllowedSites, $BlockedSites, $MaxUploadBytes, $MaxDownloadBytes);
                       SELECT last_insert_rowid();
                       """
                     : """
                       UPDATE UserGroups SET Name=$Name, Description=$Description, Policy=$Policy,
-                          AllowedSites=$AllowedSites, BlockedSites=$BlockedSites
+                          AllowedSites=$AllowedSites, BlockedSites=$BlockedSites,
+                          MaxUploadBytes=$MaxUploadBytes, MaxDownloadBytes=$MaxDownloadBytes
                       WHERE Id=$Id;
                       """;
                 command.Parameters.AddWithValue("$Id", group.Id);
@@ -425,6 +453,8 @@ public sealed class DataStore
                 command.Parameters.AddWithValue("$Policy", (int)group.Policy);
                 command.Parameters.AddWithValue("$AllowedSites", group.AllowedSites);
                 command.Parameters.AddWithValue("$BlockedSites", group.BlockedSites);
+                command.Parameters.AddWithValue("$MaxUploadBytes", group.MaxUploadBytes);
+                command.Parameters.AddWithValue("$MaxDownloadBytes", group.MaxDownloadBytes);
                 if (group.Id == 0)
                 {
                     group.Id = Convert.ToInt32(command.ExecuteScalar());
@@ -600,11 +630,13 @@ public sealed class DataStore
                     INSERT INTO Accounts (
                         Enabled, UserName, PasswordProtected, AuthType, IpAddress, IpRangeStart, IpRangeEnd,
                         MacAddress, IsGroup, GroupName, MaxConnections, MaxConcurrentClients, BandwidthBytesPerSecond,
-                        AllowedServices, WebFilterName, TimeScheduleName, AutoDisableAt, BytesUploaded, BytesDownloaded)
+                        AllowedServices, WebFilterName, TimeScheduleName, AutoDisableAt, BytesUploaded, BytesDownloaded,
+                        MaxUploadBytes, MaxDownloadBytes)
                     VALUES (
                         $Enabled, $UserName, $PasswordProtected, $AuthType, $IpAddress, $IpRangeStart, $IpRangeEnd,
                         $MacAddress, $IsGroup, $GroupName, $MaxConnections, $MaxConcurrentClients, $BandwidthBytesPerSecond,
-                        $AllowedServices, $WebFilterName, $TimeScheduleName, $AutoDisableAt, $BytesUploaded, $BytesDownloaded);
+                        $AllowedServices, $WebFilterName, $TimeScheduleName, $AutoDisableAt, $BytesUploaded, $BytesDownloaded,
+                        $MaxUploadBytes, $MaxDownloadBytes);
                     """;
                 BindAccount(command, account);
                 command.ExecuteNonQuery();
@@ -636,6 +668,8 @@ public sealed class DataStore
             account.AutoDisableAt.HasValue ? account.AutoDisableAt.Value.ToString("O") : DBNull.Value);
         command.Parameters.AddWithValue("$BytesUploaded", account.BytesUploaded);
         command.Parameters.AddWithValue("$BytesDownloaded", account.BytesDownloaded);
+        command.Parameters.AddWithValue("$MaxUploadBytes", account.MaxUploadBytes);
+        command.Parameters.AddWithValue("$MaxDownloadBytes", account.MaxDownloadBytes);
     }
 
     private static Account ReadAccount(SqliteDataReader reader)
@@ -670,7 +704,24 @@ public sealed class DataStore
             TimeScheduleName = reader.GetString(16),
             AutoDisableAt = autoDisable,
             BytesUploaded = reader.GetInt64(18),
-            BytesDownloaded = reader.GetInt64(19)
+            BytesDownloaded = reader.GetInt64(19),
+            MaxUploadBytes = ReadInt64(reader, "MaxUploadBytes", -1),
+            MaxDownloadBytes = ReadInt64(reader, "MaxDownloadBytes", -1)
         };
+    }
+
+    private static long ReadInt64(SqliteDataReader reader, string name, long fallback)
+    {
+        for (var i = 0; i < reader.FieldCount; i++)
+        {
+            if (!string.Equals(reader.GetName(i), name, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            return reader.IsDBNull(i) ? fallback : reader.GetInt64(i);
+        }
+
+        return fallback;
     }
 }

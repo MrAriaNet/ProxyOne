@@ -92,7 +92,14 @@ public sealed class HttpProxyHandler
         }
         catch (Exception ex)
         {
-            _log.Write($"http-error ip={remoteIp} err={ex.Message}");
+            if (live?.Cancellation.IsCancellationRequested == true)
+            {
+                _log.Write($"quota-closed user={context?.UserName} ip={remoteIp}");
+            }
+            else
+            {
+                _log.Write($"http-error ip={remoteIp} err={ex.Message}");
+            }
         }
         finally
         {
@@ -162,8 +169,8 @@ public sealed class HttpProxyHandler
             clientStream,
             remote.GetStream(),
             context.BandwidthLimiter,
-            n => { live.BytesUp += n; },
-            n => { live.BytesDown += n; },
+            n => context.AddUpload(live, n),
+            n => context.AddDownload(live, n),
             linked.Token).ConfigureAwait(false);
         _ = client;
     }
@@ -205,7 +212,7 @@ public sealed class HttpProxyHandler
             _cache.TryGet(uri.ToString(), out var cached) && cached is not null)
         {
             await TcpRelay.WriteAllAsync(clientStream, cached, cancellationToken).ConfigureAwait(false);
-            live.BytesDown += cached.Length;
+            context.AddDownload(live, cached.Length);
             return;
         }
 
@@ -267,7 +274,7 @@ public sealed class HttpProxyHandler
         if (request.Body.Length > 0)
         {
             await TcpRelay.WriteAllAsync(remoteStream, request.Body, cancellationToken).ConfigureAwait(false);
-            live.BytesUp += request.Body.Length;
+            context.AddUpload(live, request.Body.Length);
         }
 
         using var memory = new MemoryStream();
@@ -288,7 +295,11 @@ public sealed class HttpProxyHandler
 
             await clientStream.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
             memory.Write(buffer, 0, read);
-            live.BytesDown += read;
+            context.AddDownload(live, read);
+            if (live.Cancellation.IsCancellationRequested)
+            {
+                break;
+            }
         }
 
         await clientStream.FlushAsync(cancellationToken).ConfigureAwait(false);

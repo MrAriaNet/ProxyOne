@@ -102,7 +102,7 @@ public sealed class MailProxyHandler
                         break;
                     }
 
-                    live.BytesUp += Encoding.ASCII.GetByteCount(line) + 2;
+                    context.AddUpload(live, Encoding.ASCII.GetByteCount(line) + 2);
                     if (line.StartsWith("USER ", StringComparison.OrdinalIgnoreCase))
                     {
                         var identity = line[5..].Trim();
@@ -132,7 +132,11 @@ public sealed class MailProxyHandler
 
                     await WriteLineAsync(remoteStream, line, cancellationToken).ConfigureAwait(false);
                     var reply = await ReadPopReplyAsync(remoteStream, line, cancellationToken).ConfigureAwait(false);
-                    live.BytesDown += Encoding.ASCII.GetByteCount(reply) + 2;
+                    context.AddDownload(live, Encoding.ASCII.GetByteCount(reply) + 2);
+                    if (live.Cancellation.IsCancellationRequested)
+                    {
+                        break;
+                    }
                     await TcpRelay.WriteAsciiAsync(clientStream, reply + "\r\n", cancellationToken)
                         .ConfigureAwait(false);
                     if (line.StartsWith("QUIT", StringComparison.OrdinalIgnoreCase))
@@ -145,12 +149,19 @@ public sealed class MailProxyHandler
             {
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, live.Cancellation.Token);
                 await TcpRelay.PumpAsync(clientStream, remoteStream, context.BandwidthLimiter,
-                    n => live.BytesUp += n, n => live.BytesDown += n, linked.Token).ConfigureAwait(false);
+                    n => context.AddUpload(live, n), n => context.AddDownload(live, n), linked.Token).ConfigureAwait(false);
             }
         }
         catch (Exception ex)
         {
-            _log.Write($"mail-error ip={remoteIp} err={ex.Message}");
+            if (live?.Cancellation.IsCancellationRequested == true)
+            {
+                _log.Write($"quota-closed user={context?.UserName} ip={remoteIp}");
+            }
+            else
+            {
+                _log.Write($"mail-error ip={remoteIp} err={ex.Message}");
+            }
         }
         finally
         {

@@ -64,5 +64,6 @@ public enum AccessDecision
     ScheduleBlocked = 4,
     FilterBlocked = 5,
     ConnectionLimit = 6,
-    Disabled = 7
+    Disabled = 7,
+    QuotaExceeded = 8
 }

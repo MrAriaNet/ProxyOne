@@ -59,11 +59,18 @@ public sealed class PortMapHandler
             live.Remote = remote;
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, live.Cancellation.Token);
             await TcpRelay.PumpAsync(client.GetStream(), remote.GetStream(), context.BandwidthLimiter,
-                n => live.BytesUp += n, n => live.BytesDown += n, linked.Token).ConfigureAwait(false);
+                n => context.AddUpload(live, n), n => context.AddDownload(live, n), linked.Token).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            _log.Write($"portmap-error rule={_rule.Name} err={ex.Message}");
+            if (live?.Cancellation.IsCancellationRequested == true)
+            {
+                _log.Write($"quota-closed user={context?.UserName} rule={_rule.Name}");
+            }
+            else
+            {
+                _log.Write($"portmap-error rule={_rule.Name} err={ex.Message}");
+            }
         }
         finally
         {

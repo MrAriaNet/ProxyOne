@@ -16,6 +16,10 @@ public sealed class Account
     public int MaxConnections { get; set; } = -1;
     public int MaxConcurrentClients { get; set; } = 1;
     public long BandwidthBytesPerSecond { get; set; } = -1;
+    /// <summary>Bytes. -1 inherits the group allowance, or is unlimited when the group has none. 0 blocks uploads.</summary>
+    public long MaxUploadBytes { get; set; } = -1;
+    /// <summary>Bytes. -1 inherits the group allowance, or is unlimited when the group has none. 0 blocks downloads.</summary>
+    public long MaxDownloadBytes { get; set; } = -1;
     public ProxyServices AllowedServices { get; set; } = ProxyServices.All;
     public string WebFilterName { get; set; } = string.Empty;
     public string TimeScheduleName { get; set; } = string.Empty;

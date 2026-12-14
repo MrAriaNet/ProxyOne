@@ -16,6 +16,8 @@ public sealed class UserGroupsForm : Form
     private readonly ListBox _list = new() { DisplayMember = nameof(UserGroup.Name) };
     private readonly TextBox _name = new() { Width = 320 };
     private readonly TextBox _description = new() { Width = 320 };
+    private readonly NumericUpDown _upload = QuotaBox();
+    private readonly NumericUpDown _download = QuotaBox();
     private readonly ComboBox _policy = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 320 };
     private readonly TextBox _allowed = new() { Width = 320, Height = 130, Multiline = true, ScrollBars = ScrollBars.Vertical, AcceptsReturn = true };
     private readonly TextBox _blocked = new() { Width = 320, Height = 130, Multiline = true, ScrollBars = ScrollBars.Vertical, AcceptsReturn = true };
@@ -30,7 +32,7 @@ public sealed class UserGroupsForm : Form
         FormBorderStyle = FormBorderStyle.Sizable;
         MaximizeBox = true;
         MinimizeBox = false;
-        ClientSize = new Size(860, 600);
+        ClientSize = new Size(860, 680);
         UiLayout.KeepOnScreen(this, new Size(700, 480));
 
         _policy.Items.AddRange(PolicyLabels);
@@ -51,12 +53,17 @@ public sealed class UserGroupsForm : Form
         var row = 0;
         UiLayout.AddField(editor, ref row, "Group name", _name);
         UiLayout.AddField(editor, ref row, "Description", _description);
+        UiLayout.AddField(editor, ref row, "Upload MB", _upload);
+        UiLayout.AddField(editor, ref row, "Download MB", _download);
+        var allowance = UiTheme.CreateMutedLabel(
+            "Megabytes for each member who does not have their own allowance. -1 means unlimited. 0 blocks that direction. A member's own allowance is used instead when it is set.");
+        UiLayout.AddField(editor, ref row, "", allowance);
         UiLayout.AddField(editor, ref row, "Site policy", _policy);
         UiLayout.AddField(editor, ref row, "Allowed sites", _allowed, lockHeight: true);
         UiLayout.AddField(editor, ref row, "Blocked sites", _blocked, lockHeight: true);
         UiLayout.AddField(editor, ref row, "", hint);
         UiLayout.AddField(editor, ref row, "Members", _members);
-        foreach (var label in new[] { hint, _members })
+        foreach (var label in new[] { allowance, hint, _members })
         {
             label.MinimumSize = Size.Empty;
             label.MaximumSize = new Size(520, 0);
@@ -149,6 +156,8 @@ public sealed class UserGroupsForm : Form
         _current = group;
         _name.Text = group.Name;
         _description.Text = group.Description;
+        _upload.Value = UiLayout.Clamp(TrafficQuota.ToMegabytes(group.MaxUploadBytes), _upload.Minimum, _upload.Maximum);
+        _download.Value = UiLayout.Clamp(TrafficQuota.ToMegabytes(group.MaxDownloadBytes), _download.Minimum, _download.Maximum);
         _policy.SelectedIndex = (int)group.Policy;
         _allowed.Text = ToLines(group.AllowedSites);
         _blocked.Text = ToLines(group.BlockedSites);
@@ -173,6 +182,8 @@ public sealed class UserGroupsForm : Form
         _current = new UserGroup { Policy = GroupSitePolicy.AllowAllExceptBlocked };
         _name.Text = "New group";
         _description.Text = string.Empty;
+        _upload.Value = -1;
+        _download.Value = -1;
         _policy.SelectedIndex = 0;
         _allowed.Text = string.Empty;
         _blocked.Text = string.Empty;
@@ -212,6 +223,8 @@ public sealed class UserGroupsForm : Form
 
         current.Name = name;
         current.Description = _description.Text.Trim();
+        current.MaxUploadBytes = TrafficQuota.FromMegabytes((long)_upload.Value);
+        current.MaxDownloadBytes = TrafficQuota.FromMegabytes((long)_download.Value);
         current.Policy = policy;
         current.AllowedSites = string.Join(Environment.NewLine, allowed);
         current.BlockedSites = string.Join(Environment.NewLine, GroupPolicyEngine.ParseSites(_blocked.Text));
@@ -246,6 +259,19 @@ public sealed class UserGroupsForm : Form
             NewGroup(null, EventArgs.Empty);
         }
     }
+
+    private static NumericUpDown QuotaBox() => new()
+    {
+        Minimum = -1,
+        Maximum = 10_000_000,
+        Value = -1,
+        Increment = 1,
+        DecimalPlaces = 0,
+        Width = 140,
+        TextAlign = HorizontalAlignment.Left,
+        BorderStyle = BorderStyle.FixedSingle,
+        Font = UiTheme.BodyFont
+    };
 
     private static string ToLines(string sites) =>
         string.Join(Environment.NewLine, GroupPolicyEngine.ParseSites(sites));

@@ -102,7 +102,7 @@ public sealed class WebAdminServer : IDisposable
     {
         using var reader = new StreamReader(context.Request.InputStream, context.Request.ContentEncoding);
         var body = await reader.ReadToEndAsync().ConfigureAwait(false);
-        var form = ParseForm(body);
+        var form = ParseForm(body, out var bulkIds);
         var action = form.GetValueOrDefault("action");
 
         if (!isAdmin)
@@ -128,6 +128,9 @@ public sealed class WebAdminServer : IDisposable
             case "update":
             case "save":
                 SaveFromForm(form);
+                break;
+            case "bulk-limits":
+                ApplyBulkLimits(form, bulkIds);
                 break;
             case "toggle":
                 ToggleFromForm(form);
@@ -240,7 +243,18 @@ public sealed class WebAdminServer : IDisposable
         account.GroupName = form.GetValueOrDefault("group") ?? string.Empty;
         account.MaxConnections = int.TryParse(form.GetValueOrDefault("maxconn"), out var maxConn) ? maxConn : -1;
         account.MaxConcurrentClients = int.TryParse(form.GetValueOrDefault("maxclients"), out var maxClients) ? maxClients : 1;
-        account.BandwidthBytesPerSecond = long.TryParse(form.GetValueOrDefault("bandwidth"), out var bandwidth) ? bandwidth : -1;
+        account.BandwidthBytesPerSecond = long.TryParse(form.GetValueOrDefault("bandwidth"), out var bandwidthKb)
+            ? BandwidthRate.FromKilobytesPerSecond(bandwidthKb)
+            : -1;
+        if (long.TryParse(form.GetValueOrDefault("uploadmb"), out var uploadMb))
+        {
+            account.MaxUploadBytes = TrafficQuota.FromMegabytes(uploadMb);
+        }
+
+        if (long.TryParse(form.GetValueOrDefault("downloadmb"), out var downloadMb))
+        {
+            account.MaxDownloadBytes = TrafficQuota.FromMegabytes(downloadMb);
+        }
         account.AllowedServices = ReadServices(form);
         account.WebFilterName = form.GetValueOrDefault("filter") ?? string.Empty;
         account.TimeScheduleName = form.GetValueOrDefault("schedule") ?? string.Empty;
@@ -304,6 +318,56 @@ public sealed class WebAdminServer : IDisposable
         _host.Store.DeleteAccount(id);
     }
 
+    private void ApplyBulkLimits(Dictionary<string, string> form, List<string> bulkIds)
+    {
+        var maxClients = -1;
+        var maxConnections = -1;
+        var bandwidthKb = -1L;
+        var uploadMb = -1L;
+        var downloadMb = -1L;
+        var setClients = IsOn(form, "setclients") && int.TryParse(form.GetValueOrDefault("maxclients"), out maxClients);
+        var setConnections = IsOn(form, "setconn") && int.TryParse(form.GetValueOrDefault("maxconn"), out maxConnections);
+        var setBandwidth = IsOn(form, "setbandwidth") && long.TryParse(form.GetValueOrDefault("bandwidth"), out bandwidthKb);
+        var setUpload = IsOn(form, "setupload") && long.TryParse(form.GetValueOrDefault("uploadmb"), out uploadMb);
+        var setDownload = IsOn(form, "setdownload") && long.TryParse(form.GetValueOrDefault("downloadmb"), out downloadMb);
+        if (!setClients && !setConnections && !setBandwidth && !setUpload && !setDownload)
+        {
+            return;
+        }
+
+        var patch = new AccountLimitPatch
+        {
+            SetMaxClients = setClients,
+            MaxClients = maxClients,
+            SetMaxConnections = setConnections,
+            MaxConnections = maxConnections,
+            SetBandwidth = setBandwidth,
+            BandwidthKilobytesPerSecond = bandwidthKb,
+            SetMaxUpload = setUpload,
+            MaxUploadMegabytes = uploadMb,
+            SetMaxDownload = setDownload,
+            MaxDownloadMegabytes = downloadMb
+        };
+
+        var accounts = _host.Store.GetAccounts();
+        var scope = form.GetValueOrDefault("scope") ?? "checked";
+        var groupName = (form.GetValueOrDefault("group") ?? string.Empty).Trim();
+        var selected = bulkIds.ToHashSet(StringComparer.Ordinal);
+        IEnumerable<Account> targets = scope switch
+        {
+            "all" => accounts,
+            "group" => accounts.Where(account =>
+                string.Equals(account.GroupName.Trim(), groupName, StringComparison.OrdinalIgnoreCase)),
+            _ => accounts.Where(account => selected.Contains(account.Id.ToString()))
+        };
+
+        foreach (var account in targets)
+        {
+            patch.ApplyTo(account);
+            _host.Store.SaveAccount(account);
+        }
+    }
+
     private static bool IsOn(Dictionary<string, string> form, string key) =>
         form.TryGetValue(key, out var value) &&
         (value.Equals("on", StringComparison.OrdinalIgnoreCase) ||
@@ -324,6 +388,9 @@ public sealed class WebAdminServer : IDisposable
     private string BuildAdminPage(int editId)
     {
         var accounts = _host.Store.GetAccounts();
+        var groups = _host.Store.GetUserGroups()
+            .GroupBy(group => group.Name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
         var slots = _host.Sessions.Snapshot;
         var editing = editId > 0 ? _host.Store.GetAccountById(editId) : null;
         var services = editing?.AllowedServices ?? ProxyServices.All;
@@ -346,14 +413,15 @@ public sealed class WebAdminServer : IDisposable
         sb.Append("""
             <section class="card">
             <h2>Accounts</h2>
-            <p class="sub">Edit a user in place, or disable access without deleting the account.</p>
-            <div class="table-wrap"><table>
-            <thead><tr><th>User</th><th>Status</th><th>Auth</th><th>Clients</th><th>Connections</th><th>Traffic</th><th></th></tr></thead>
+            <p class="sub">Check users to change their limits together, or edit one account. Bandwidth is the speed cap. Upload and download are traffic allowances in MB.</p>
+            <script>function proxyoneToggleAll(source){document.querySelectorAll('#accounts input[name=ids]').forEach(function(el){el.checked=source.checked;});}function proxyoneBulk(scope){var form=document.getElementById('bulk-limits');var names=['setclients','setconn','setbandwidth','setupload','setdownload'];var any=names.some(function(name){var el=form.querySelector('input[name='+name+']');return el&&el.checked;});if(!any){alert('Check at least one limit to change.');return false;}if(scope==='checked'&&!document.querySelector('#accounts input[name=ids]:checked')){alert('Check at least one account, or apply to a group or to everyone.');return false;}if(scope==='group'&&!confirm('Apply the checked limits to every account in this group?'))return false;if(scope==='all'&&!confirm('Apply the checked limits to every account?'))return false;return true;}</script>
+            <div class="table-wrap"><table id="accounts">
+            <thead><tr><th class="pick"><input type="checkbox" aria-label="Select all" onclick="proxyoneToggleAll(this)"/></th><th>User</th><th>Status</th><th>Auth</th><th>Clients</th><th>Connections</th><th>Bandwidth</th><th>Upload</th><th>Download</th><th></th></tr></thead>
             <tbody>
             """);
         if (accounts.Count == 0)
         {
-            sb.Append("<tr><td class=\"empty\" colspan=\"7\">No accounts yet.</td></tr>");
+            sb.Append("<tr><td class=\"empty\" colspan=\"10\">No accounts yet.</td></tr>");
         }
 
         foreach (var account in accounts)
@@ -365,12 +433,16 @@ public sealed class WebAdminServer : IDisposable
             var toggleConfirm = account.Enabled
                 ? "Disable this account and disconnect its sessions?"
                 : "Enable this account?";
-            sb.Append("<tr><td><strong>").Append(Html(account.UserName)).Append("</strong></td><td>")
+            sb.Append("<tr><td class=\"pick\"><input type=\"checkbox\" name=\"ids\" value=\"").Append(account.Id)
+                .Append("\" form=\"bulk-limits\" aria-label=\"Select ").Append(Html(account.UserName)).Append("\"/></td><td><strong>")
+                .Append(Html(account.UserName)).Append("</strong></td><td>")
                 .Append(status)
                 .Append("</td><td>").Append(Html(account.AuthType.ToString()))
                 .Append("</td><td>").Append(account.MaxConcurrentClients)
                 .Append("</td><td>").Append(account.MaxConnections)
-                .Append("</td><td>").Append(Html(FormatBytes(account.BytesUploaded + account.BytesDownloaded)))
+                .Append("</td><td>").Append(Html(FormatSpeed(account.BandwidthBytesPerSecond)))
+                .Append("</td><td>").Append(Html(FormatAllowance(account, groups, upload: true)))
+                .Append("</td><td>").Append(Html(FormatAllowance(account, groups, upload: false)))
                 .Append("</td><td><div class=\"row-actions\">")
                 .Append("<a class=\"btn\" href=\"/?edit=").Append(account.Id).Append("#editor\">Edit</a>")
                 .Append("<form method=\"post\" class=\"inline\" onsubmit=\"return confirm('").Append(toggleConfirm).Append("')\">")
@@ -385,6 +457,7 @@ public sealed class WebAdminServer : IDisposable
         }
 
         sb.Append("</tbody></table></div></section>");
+        AppendBulkLimits(sb);
         AppendEditor(sb, editing, services);
 
         sb.Append("""
@@ -420,8 +493,8 @@ public sealed class WebAdminServer : IDisposable
         sb.Append(isEdit ? "Edit account" : "New account");
         sb.Append("</h2><p class=\"sub\">");
         sb.Append(isEdit
-            ? "Update this user. Leave the password blank to keep the current one."
-            : "Add a user. Use -1 where a limit should be unlimited.");
+            ? "Update this user. Leave the password blank to keep the current one. Bandwidth is kilobytes per second. Upload and download allowances are megabytes. -1 uses the group allowance, or unlimited when the group has none."
+            : "Add a user. Bandwidth is kilobytes per second. Upload and download allowances are megabytes. Use -1 where a limit should be unlimited or inherited from the group.");
         sb.Append("</p><form method=\"post\">");
         sb.Append("<input type=\"hidden\" name=\"action\" value=\"save\"/>");
         sb.Append("<input type=\"hidden\" name=\"id\" value=\"").Append(editing?.Id ?? 0).Append("\"/>");
@@ -449,7 +522,9 @@ public sealed class WebAdminServer : IDisposable
         AppendTextField(sb, "Group", "group", editing?.GroupName ?? string.Empty);
         AppendTextField(sb, "Max clients", "maxclients", (editing?.MaxConcurrentClients ?? 1).ToString());
         AppendTextField(sb, "Max connections", "maxconn", (editing?.MaxConnections ?? -1).ToString());
-        AppendTextField(sb, "Bandwidth B/s", "bandwidth", (editing?.BandwidthBytesPerSecond ?? -1).ToString());
+        AppendTextField(sb, "Bandwidth KB/s", "bandwidth", BandwidthRate.ToKilobytesPerSecond(editing?.BandwidthBytesPerSecond ?? -1).ToString());
+        AppendTextField(sb, "Upload MB", "uploadmb", TrafficQuota.ToMegabytes(editing?.MaxUploadBytes ?? -1).ToString());
+        AppendTextField(sb, "Download MB", "downloadmb", TrafficQuota.ToMegabytes(editing?.MaxDownloadBytes ?? -1).ToString());
         sb.Append("<label>Web filter<select name=\"filter\">");
         AppendNamedOptions(sb, _host.Store.GetWebFilters().Select(rule => rule.Name), editing?.WebFilterName ?? string.Empty);
         sb.Append("</select></label><label>Time schedule<select name=\"schedule\">");
@@ -472,6 +547,55 @@ public sealed class WebAdminServer : IDisposable
         }
 
         sb.Append("</div></form></section>");
+    }
+
+    private void AppendBulkLimits(StringBuilder sb)
+    {
+        var groups = _host.Store.GetUserGroups().Select(group => group.Name)
+            .Concat(_host.Store.GetAccounts().Select(account => account.GroupName))
+            .Select(name => name.Trim())
+            .Where(name => name.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        sb.Append("""
+            <section class="card" id="bulk">
+            <h2>Bulk limits</h2>
+            <p class="sub">Check the accounts above, then set the limits to change. Speed is kilobytes per second. Upload and download are megabytes saved on each account. -1 is unlimited for speed, and inherits the group allowance for traffic. 0 blocks that direction. Only checked limits are changed.</p>
+            <form id="bulk-limits" method="post">
+            <input type="hidden" name="action" value="bulk-limits"/>
+            <div class="limits">
+            <div class="limit"><label class="check"><input type="checkbox" name="setclients" value="1"/>Apply</label>
+            """);
+        AppendTextField(sb, "Max clients", "maxclients", "-1");
+        sb.Append("</div><div class=\"limit\"><label class=\"check\"><input type=\"checkbox\" name=\"setconn\" value=\"1\"/>Apply</label>");
+        AppendTextField(sb, "Max connections", "maxconn", "-1");
+        sb.Append("</div><div class=\"limit\"><label class=\"check\"><input type=\"checkbox\" name=\"setbandwidth\" value=\"1\"/>Apply</label>");
+        AppendTextField(sb, "Bandwidth KB/s", "bandwidth", "-1");
+        sb.Append("</div><div class=\"limit\"><label class=\"check\"><input type=\"checkbox\" name=\"setupload\" value=\"1\"/>Apply</label>");
+        AppendTextField(sb, "Upload MB", "uploadmb", "-1");
+        sb.Append("</div><div class=\"limit\"><label class=\"check\"><input type=\"checkbox\" name=\"setdownload\" value=\"1\"/>Apply</label>");
+        AppendTextField(sb, "Download MB", "downloadmb", "-1");
+        sb.Append("</div></div><label class=\"group-pick\">Group<select name=\"group\">");
+        if (groups.Count == 0)
+        {
+            sb.Append("<option value=\"\">No groups</option>");
+        }
+
+        foreach (var name in groups)
+        {
+            sb.Append("<option>").Append(Html(name)).Append("</option>");
+        }
+
+        sb.Append("""
+            </select></label>
+            <div class="form-actions">
+            <button class="primary" type="submit" name="scope" value="checked" onclick="return proxyoneBulk('checked')">Apply to checked</button>
+            <button type="submit" name="scope" value="group" onclick="return proxyoneBulk('group')">Apply to group</button>
+            <button type="submit" name="scope" value="all" onclick="return proxyoneBulk('all')">Apply to all</button>
+            </div></form></section>
+            """);
     }
 
     private string BuildUserPage(string userName)
@@ -628,19 +752,35 @@ public sealed class WebAdminServer : IDisposable
         .checks{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;padding-top:4px}
         .check{flex-direction:row;align-items:center;gap:8px;font-weight:650;color:var(--ink)}
         .check input{width:16px;height:16px}
+        th.pick,td.pick{width:36px;padding-right:0}
+        th.pick input,td.pick input{width:16px;height:16px}
+        .limits{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px}
+        .limit{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--line);border-radius:12px;background:#fff}
+        .group-pick{max-width:280px;margin-top:14px}
         .form-actions{display:flex;gap:8px;align-items:center;margin-top:18px}
         .empty{color:var(--faint);padding:8px}
-        @media (max-width:900px){.stats{grid-template-columns:1fr 1fr}.fields{grid-template-columns:1fr}.top{padding:16px 18px}}
+        @media (max-width:900px){.stats{grid-template-columns:1fr 1fr}.fields,.limits{grid-template-columns:1fr}.top{padding:16px 18px}}
         """;
 
-    private static Dictionary<string, string> ParseForm(string body)
+    private static Dictionary<string, string> ParseForm(string body, out List<string> bulkIds)
     {
         var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        bulkIds = new List<string>();
         foreach (var pair in body.Split('&', StringSplitOptions.RemoveEmptyEntries))
         {
             var parts = pair.Split('=', 2);
             var key = Uri.UnescapeDataString(parts[0].Replace('+', ' '));
             var value = parts.Length > 1 ? Uri.UnescapeDataString(parts[1].Replace('+', ' ')) : string.Empty;
+            if (key.Equals("ids", StringComparison.OrdinalIgnoreCase))
+            {
+                if (value.Length > 0)
+                {
+                    bulkIds.Add(value);
+                }
+
+                continue;
+            }
+
             dict[key] = value;
         }
 
@@ -649,18 +789,28 @@ public sealed class WebAdminServer : IDisposable
 
     private static string Html(string value) => WebUtility.HtmlEncode(value);
 
-    private static string FormatBytes(long value)
+    private static string FormatSpeed(long bytesPerSecond)
     {
-        string[] units = ["B", "KB", "MB", "GB", "TB"];
-        double size = value;
-        var unit = 0;
-        while (size >= 1024 && unit < units.Length - 1)
+        if (bytesPerSecond <= 0)
         {
-            size /= 1024;
-            unit++;
+            return "Unlimited";
         }
 
-        return $"{size:0.##} {units[unit]}";
+        return BandwidthRate.ToKilobytesPerSecond(bytesPerSecond) + " KB/s";
+    }
+
+    private static string FormatAllowance(Account account, Dictionary<string, UserGroup> groups, bool upload)
+    {
+        var groupLimit = -1L;
+        if (!string.IsNullOrWhiteSpace(account.GroupName) &&
+            groups.TryGetValue(account.GroupName, out var group))
+        {
+            groupLimit = upload ? group.MaxUploadBytes : group.MaxDownloadBytes;
+        }
+
+        return upload
+            ? TrafficQuota.FormatAllowance(account.BytesUploaded, account.MaxUploadBytes, groupLimit)
+            : TrafficQuota.FormatAllowance(account.BytesDownloaded, account.MaxDownloadBytes, groupLimit);
     }
 
     private static async Task WriteAsync(HttpListenerContext context, string text, string contentType = "text/plain; charset=utf-8")

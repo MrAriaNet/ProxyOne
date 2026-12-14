@@ -25,7 +25,7 @@ public sealed class AccountsForm : Form
         _host = host;
         UiTheme.ApplyForm(this);
         Text = "Accounts";
-        ClientSize = new Size(1120, 620);
+        ClientSize = new Size(1240, 620);
         UiLayout.KeepOnScreen(this, new Size(720, 420));
         if (Owner?.Icon is not null) Icon = Owner.Icon;
 
@@ -47,7 +47,7 @@ public sealed class AccountsForm : Form
         };
         var subtitle = new Label
         {
-            Text = "Create, edit, or disable accounts without removing their history.",
+            Text = "Create, edit, or bulk-update limits, including upload and download allowances.",
             Font = UiTheme.SmallFont,
             ForeColor = UiTheme.TextSecondary,
             AutoSize = true,
@@ -97,6 +97,7 @@ public sealed class AccountsForm : Form
         card.Dock = DockStyle.Fill;
         card.Padding = new Padding(1);
         UiTheme.StyleGrid(_grid);
+        _grid.MultiSelect = true;
         _grid.Dock = DockStyle.Fill;
         card.Controls.Add(_grid);
 
@@ -114,6 +115,7 @@ public sealed class AccountsForm : Form
         var accountActions = ButtonRow();
         accountActions.Controls.Add(MakePrimary("+  New account", NewAccount));
         accountActions.Controls.Add(MakeSecondary("Edit", EditAccount));
+        accountActions.Controls.Add(MakeSecondary("Bulk edit", BulkEdit));
         _toggleAccount = MakeSecondary("Disable", ToggleAccount);
         accountActions.Controls.Add(_toggleAccount);
         var delete = MakeSecondary("Delete", DeleteAccount);
@@ -220,6 +222,9 @@ public sealed class AccountsForm : Form
     private void LoadAccounts()
     {
         var accounts = _host.Store.GetAccounts();
+        var groups = _host.Store.GetUserGroups()
+            .GroupBy(group => group.Name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
         var selectedId = SelectedAccount()?.Id;
         _grid.DataSource = accounts.Select(a => new
         {
@@ -234,7 +239,8 @@ public sealed class AccountsForm : Form
             Connections = Limit(a.MaxConnections),
             Bandwidth = a.BandwidthBytesPerSecond <= 0 ? "Unlimited" : FormatBytes(a.BandwidthBytesPerSecond) + "/s",
             Rules = RulesLabel(a),
-            Traffic = FormatBytes(a.BytesUploaded + a.BytesDownloaded)
+            Upload = TrafficQuota.FormatAllowance(a.BytesUploaded, a.MaxUploadBytes, GroupLimit(groups, a, upload: true)),
+            Download = TrafficQuota.FormatAllowance(a.BytesDownloaded, a.MaxDownloadBytes, GroupLimit(groups, a, upload: false))
         }).ToList();
 
         ConfigureColumn("Id", visible: false);
@@ -247,8 +253,9 @@ public sealed class AccountsForm : Form
         ConfigureColumn("Clients", "Clients", 62);
         ConfigureColumn("Connections", "Conn.", 62);
         ConfigureColumn("Bandwidth", "Bandwidth", 104);
-        ConfigureColumn("Rules", "Filter / schedule", 150);
-        ConfigureColumn("Traffic", "Traffic", 80);
+        ConfigureColumn("Rules", "Filter / schedule", 140);
+        ConfigureColumn("Upload", "Upload", 120);
+        ConfigureColumn("Download", "Download", 120);
 
         if (selectedId is { } id)
         {
@@ -282,6 +289,17 @@ public sealed class AccountsForm : Form
         column.FillWeight = fillWeight;
         column.MinimumWidth = 56;
         column.SortMode = DataGridViewColumnSortMode.NotSortable;
+    }
+
+    private static long GroupLimit(Dictionary<string, UserGroup> groups, Account account, bool upload)
+    {
+        if (string.IsNullOrWhiteSpace(account.GroupName) ||
+            !groups.TryGetValue(account.GroupName, out var group))
+        {
+            return -1;
+        }
+
+        return upload ? group.MaxUploadBytes : group.MaxDownloadBytes;
     }
 
     private static string Limit(long value) => value < 0 ? "∞" : value.ToString();
@@ -406,6 +424,34 @@ public sealed class AccountsForm : Form
             BandwidthBytesPerSecond = -1,
             AllowedServices = ProxyServices.All
         });
+        if (form.ShowDialog(this) == DialogResult.OK)
+        {
+            LoadAccounts();
+        }
+    }
+
+    private List<int> SelectedAccountIds()
+    {
+        var ids = new List<int>();
+        if (!_grid.Columns.Contains("Id"))
+        {
+            return ids;
+        }
+
+        foreach (DataGridViewRow row in _grid.SelectedRows)
+        {
+            if (!row.IsNewRow && int.TryParse(row.Cells["Id"].Value?.ToString(), out var id))
+            {
+                ids.Add(id);
+            }
+        }
+
+        return ids;
+    }
+
+    private void BulkEdit(object? sender, EventArgs e)
+    {
+        using var form = new BulkLimitsForm(_host, SelectedAccountIds());
         if (form.ShowDialog(this) == DialogResult.OK)
         {
             LoadAccounts();

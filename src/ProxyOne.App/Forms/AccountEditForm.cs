@@ -20,7 +20,9 @@ public sealed class AccountEditForm : Form
     private readonly ComboBox _group = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220 };
     private readonly NumericUpDown _maxClients = new() { Minimum = -1, Maximum = 100000, Width = 220 };
     private readonly NumericUpDown _maxConn = new() { Minimum = -1, Maximum = 100000, Width = 220 };
-    private readonly NumericUpDown _bandwidth = new() { Minimum = -1, Maximum = 1_000_000_000, Width = 120 };
+    private readonly NumericUpDown _bandwidth = new() { Minimum = -1, Maximum = 10_000_000, DecimalPlaces = 0, Increment = 1, Width = 120 };
+    private readonly NumericUpDown _upload = QuotaBox();
+    private readonly NumericUpDown _download = QuotaBox();
     private readonly CheckBox _svcHttp = new() { Text = "HTTP", AutoSize = true, Margin = new Padding(0, 2, 16, 2) };
     private readonly CheckBox _svcSocks = new() { Text = "SOCKS", AutoSize = true, Margin = new Padding(0, 2, 16, 2) };
     private readonly CheckBox _svcFtp = new() { Text = "FTP", AutoSize = true, Margin = new Padding(0, 2, 16, 2) };
@@ -46,7 +48,7 @@ public sealed class AccountEditForm : Form
         FormBorderStyle = FormBorderStyle.Sizable;
         MaximizeBox = true;
         MinimizeBox = false;
-        ClientSize = new Size(860, 560);
+        ClientSize = new Size(860, 640);
         UiLayout.KeepOnScreen(this, new Size(720, 460));
 
         _authType.Items.AddRange(Enum.GetNames<AuthType>());
@@ -117,7 +119,16 @@ public sealed class AccountEditForm : Form
         range.HandleCreated += (_, _) => LayoutRange();
         UiLayout.AddSpan(panel, ref row, "IP range", range, lockHeight: true);
         UiLayout.AddPair(panel, ref row, "Max clients", _maxClients, "Max connections", _maxConn);
-        UiLayout.AddPair(panel, ref row, "Bandwidth B/s", _bandwidth, "Auto disable at", _autoDisable);
+        UiLayout.AddPair(panel, ref row, "Bandwidth KB/s", _bandwidth, "Auto disable at", _autoDisable);
+        UiLayout.AddPair(panel, ref row, "Upload MB", _upload, "Download MB", _download);
+        var allowanceHint = UiTheme.CreateMutedLabel(
+            "Allowances are megabytes. -1 uses the group allowance, or unlimited when the group has none. 0 blocks that direction.");
+        UiLayout.AddSpan(panel, ref row, "", allowanceHint);
+        allowanceHint.MinimumSize = Size.Empty;
+        allowanceHint.MaximumSize = new Size(640, 0);
+        allowanceHint.AutoSize = true;
+        allowanceHint.Anchor = AnchorStyles.Left | AnchorStyles.Top;
+        allowanceHint.Margin = new Padding(0, 4, 12, 4);
         UiLayout.AddPair(panel, ref row, "Web filter", _filter, "Time schedule", _schedule);
         var services = new FlowLayoutPanel
         {
@@ -189,6 +200,19 @@ public sealed class AccountEditForm : Form
         LoadAccount();
     }
 
+    private static NumericUpDown QuotaBox() => new()
+    {
+        Minimum = -1,
+        Maximum = 10_000_000,
+        Value = -1,
+        Increment = 1,
+        DecimalPlaces = 0,
+        Width = 120,
+        TextAlign = HorizontalAlignment.Left,
+        BorderStyle = BorderStyle.FixedSingle,
+        Font = UiTheme.BodyFont
+    };
+
     private void LoadAccount()
     {
         _enabled.Checked = _account.Enabled;
@@ -202,7 +226,12 @@ public sealed class AccountEditForm : Form
         UiLayout.SelectOrFirst(_group, _account.GroupName);
         _maxClients.Value = UiLayout.Clamp(_account.MaxConcurrentClients, _maxClients.Minimum, _maxClients.Maximum);
         _maxConn.Value = UiLayout.Clamp(_account.MaxConnections, _maxConn.Minimum, _maxConn.Maximum);
-        _bandwidth.Value = UiLayout.Clamp(_account.BandwidthBytesPerSecond, _bandwidth.Minimum, _bandwidth.Maximum);
+        _bandwidth.Value = UiLayout.Clamp(
+            BandwidthRate.ToKilobytesPerSecond(_account.BandwidthBytesPerSecond),
+            _bandwidth.Minimum,
+            _bandwidth.Maximum);
+        _upload.Value = UiLayout.Clamp(TrafficQuota.ToMegabytes(_account.MaxUploadBytes), _upload.Minimum, _upload.Maximum);
+        _download.Value = UiLayout.Clamp(TrafficQuota.ToMegabytes(_account.MaxDownloadBytes), _download.Minimum, _download.Maximum);
         _svcHttp.Checked = (_account.AllowedServices & ProxyServices.Http) != 0;
         _svcSocks.Checked = (_account.AllowedServices & ProxyServices.Socks) != 0;
         _svcFtp.Checked = (_account.AllowedServices & ProxyServices.Ftp) != 0;
@@ -237,7 +266,9 @@ public sealed class AccountEditForm : Form
         _account.GroupName = _group.SelectedItem?.ToString() ?? string.Empty;
         _account.MaxConcurrentClients = (int)_maxClients.Value;
         _account.MaxConnections = (int)_maxConn.Value;
-        _account.BandwidthBytesPerSecond = (long)_bandwidth.Value;
+        _account.BandwidthBytesPerSecond = BandwidthRate.FromKilobytesPerSecond((long)_bandwidth.Value);
+        _account.MaxUploadBytes = TrafficQuota.FromMegabytes((long)_upload.Value);
+        _account.MaxDownloadBytes = TrafficQuota.FromMegabytes((long)_download.Value);
         var services = ProxyServices.None;
         if (_svcHttp.Checked) services |= ProxyServices.Http;
         if (_svcSocks.Checked) services |= ProxyServices.Socks;

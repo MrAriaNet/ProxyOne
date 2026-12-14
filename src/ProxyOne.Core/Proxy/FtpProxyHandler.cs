@@ -149,7 +149,11 @@ public sealed class FtpProxyHandler
                     break;
                 }
 
-                live.BytesUp += Encoding.ASCII.GetByteCount(cmd) + 2;
+                context.AddUpload(live, Encoding.ASCII.GetByteCount(cmd) + 2);
+                if (live.Cancellation.IsCancellationRequested)
+                {
+                    break;
+                }
 
                 if (cmd.StartsWith("PASV", StringComparison.OrdinalIgnoreCase))
                 {
@@ -182,13 +186,15 @@ public sealed class FtpProxyHandler
                             dataRemote = new TcpClient();
                             await dataRemote.ConnectAsync(dataHost, dataPort, cancellationToken)
                                 .ConfigureAwait(false);
+                            using var dataStop = CancellationTokenSource.CreateLinkedTokenSource(
+                                cancellationToken, live.Cancellation.Token);
                             await TcpRelay.PumpAsync(
                                 dataClient.GetStream(),
                                 dataRemote.GetStream(),
                                 context.BandwidthLimiter,
-                                n => live.BytesUp += n,
-                                n => live.BytesDown += n,
-                                cancellationToken).ConfigureAwait(false);
+                                n => context.AddUpload(live, n),
+                                n => context.AddDownload(live, n),
+                                dataStop.Token).ConfigureAwait(false);
                         }
                         catch
                         {
@@ -200,7 +206,7 @@ public sealed class FtpProxyHandler
 
                 await WriteLineAsync(remoteStream, cmd, cancellationToken).ConfigureAwait(false);
                 var response = await ReadMultilineAsync(remoteStream, cancellationToken).ConfigureAwait(false);
-                live.BytesDown += Encoding.ASCII.GetByteCount(response) + 2;
+                context.AddDownload(live, Encoding.ASCII.GetByteCount(response) + 2);
                 await WriteRawAsync(clientStream, response + "\r\n", cancellationToken).ConfigureAwait(false);
 
                 if (cmd.StartsWith("QUIT", StringComparison.OrdinalIgnoreCase))
@@ -215,7 +221,14 @@ public sealed class FtpProxyHandler
         }
         catch (Exception ex)
         {
-            _log.Write($"ftp-error ip={remoteIp} err={ex.Message}");
+            if (live?.Cancellation.IsCancellationRequested == true)
+            {
+                _log.Write($"quota-closed user={context?.UserName} ip={remoteIp}");
+            }
+            else
+            {
+                _log.Write($"ftp-error ip={remoteIp} err={ex.Message}");
+            }
         }
         finally
         {

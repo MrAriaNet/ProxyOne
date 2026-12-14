@@ -16,6 +16,29 @@ public sealed class AccessContext
     public WebFilterRule? WebFilter { get; init; }
     public UserGroup? Group { get; init; }
     public BandwidthLimiter? BandwidthLimiter { get; init; }
+    public TrafficBudget? TrafficBudget { get; init; }
+
+    public void AddUpload(LiveConnection live, long bytes)
+    {
+        if (bytes <= 0)
+        {
+            return;
+        }
+
+        live.BytesUp += bytes;
+        TrafficBudget?.Charge(download: false, bytes, live);
+    }
+
+    public void AddDownload(LiveConnection live, long bytes)
+    {
+        if (bytes <= 0)
+        {
+            return;
+        }
+
+        live.BytesDown += bytes;
+        TrafficBudget?.Charge(download: true, bytes, live);
+    }
 
     public bool IsHostAllowed(string host, out string reason)
     {
@@ -42,6 +65,7 @@ public sealed class AccessGate
     private readonly ClientSessionManager _sessions;
     private readonly ConnectionTracker _connections;
     private readonly AccessLog _log;
+    private readonly TrafficLedger _ledger = new();
     private AppSettings _settings;
 
     public AccessGate(
@@ -142,6 +166,26 @@ public sealed class AccessGate
             return Deny(ipText, AccessDecision.ConnectionLimit, "Connection limit reached", matched);
         }
 
+        var group = GetGroup(matched.GroupName);
+        var maxUpload = TrafficQuota.Effective(matched.MaxUploadBytes, group?.MaxUploadBytes ?? -1);
+        var maxDownload = TrafficQuota.Effective(matched.MaxDownloadBytes, group?.MaxDownloadBytes ?? -1);
+        if (matched.Id > 0)
+        {
+            _ledger.Seed(matched.Id, matched.BytesUploaded, matched.BytesDownloaded);
+            var used = _ledger.Read(matched.Id);
+            if (TrafficQuota.IsExhausted(used.Upload, maxUpload))
+            {
+                _log.Write($"quota-blocked user={matched.UserName} ip={ipText} direction=upload");
+                return Deny(ipText, AccessDecision.QuotaExceeded, "Upload allowance reached", matched);
+            }
+
+            if (TrafficQuota.IsExhausted(used.Download, maxDownload))
+            {
+                _log.Write($"quota-blocked user={matched.UserName} ip={ipText} direction=download");
+                return Deny(ipText, AccessDecision.QuotaExceeded, "Download allowance reached", matched);
+            }
+        }
+
         var usesSlot = UsesPasswordAuth(matched.AuthType);
         if (usesSlot)
         {
@@ -159,6 +203,10 @@ public sealed class AccessGate
             limiter = new BandwidthLimiter(matched.BandwidthBytesPerSecond, _settings.BandwidthDirection);
         }
 
+        TrafficBudget? budget = matched.Id > 0
+            ? new TrafficBudget(_ledger, matched.Id, maxUpload, maxDownload)
+            : null;
+
         return new AccessContext
         {
             Account = matched,
@@ -167,8 +215,9 @@ public sealed class AccessGate
             Decision = AccessDecision.Allow,
             UsesClientSlot = usesSlot,
             WebFilter = filter,
-            Group = GetGroup(matched.GroupName),
-            BandwidthLimiter = limiter
+            Group = group,
+            BandwidthLimiter = limiter,
+            TrafficBudget = budget
         };
     }
 
